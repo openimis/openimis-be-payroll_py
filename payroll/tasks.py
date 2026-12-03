@@ -70,4 +70,4 @@ def send_request_to_reconcile(payroll_id, user_id):
             benefit.save(username=user.login_name)
             logger.info(f"Payment for benefit ({benefit.code}) was rejected.")
     if benefits_to_reconcile:
-        strategy.reconcile_benefit_consumption(benefits_to_reconcile, user)
+        strategy.reconcile_benefit_consumption(benefits_to_reconcile, user, payroll=payroll)

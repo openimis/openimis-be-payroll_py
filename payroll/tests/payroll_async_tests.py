@@ -227,6 +227,7 @@ class PayrollAsyncTests(PayrollGQLTestCase):
         self.assertEqual(payroll.status, PayrollStatus.FAILED, "a failed generation must be retriggerable")
         self.assertIn("no beneficiaries", payroll.json_ext.get("creation_error", ""))
         self.assertIn("creation_params", payroll.json_ext)
+
     def test_create_payroll_on_a_product_payment_plan_is_refused(self):
         """OP-3263: a payment plan linked to an insurance product has no programme to
         draw beneficiaries from; the payroll used to be saved, then fail generation
