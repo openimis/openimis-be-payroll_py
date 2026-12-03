@@ -1,9 +1,11 @@
 import logging
+from decimal import Decimal
 
 from django.db.models import Q, Sum
 from django.db import transaction
 
 from core.signals import register_service_signal
+from payroll.financial_events import payment_point_reconciled, payroll_disbursed
 from payroll.strategies.strategy_of_payments_interface import StrategyOfPaymentInterface
 from payroll.utils import CodeGenerator
 
@@ -56,40 +58,64 @@ class StrategyOnlinePayment(StrategyOfPaymentInterface):
 
     @classmethod
     @register_service_signal("payroll.disbursed")
-    def approve_for_payment_benefit_consumption(cls, benefits, user):
+    @transaction.atomic
+    def approve_for_payment_benefit_consumption(cls, benefits, user, payroll=None):
         from payroll.models import BenefitConsumptionStatus
+        approved = []
         for benefit in benefits:
             try:
-                benefit.status = BenefitConsumptionStatus.APPROVE_FOR_PAYMENT
-                benefit.save(username=user.login_name)
+                with transaction.atomic():
+                    benefit.status = BenefitConsumptionStatus.APPROVE_FOR_PAYMENT
+                    benefit.save(username=user.login_name)
+                approved.append(benefit)
             except Exception as e:
                 logger.debug(f"Failed to approve benefit consumption {benefit.code}: {str(e)}")
+        cls._send_financial_event(payroll_disbursed, payroll, approved, user)
 
     @classmethod
     @register_service_signal("payroll.payment_point_reconciled")
-    def reconcile_benefit_consumption(cls, benefits, user):
+    @transaction.atomic
+    def reconcile_benefit_consumption(cls, benefits, user, payroll=None):
         from payroll.models import BenefitConsumptionStatus
         from payroll.apps import PayrollConfig
         from invoice.models import Bill
+        reconciled = []
         for benefit in benefits:
             try:
-                receipt = CodeGenerator.generate_unique_code(
-                    'payroll',
-                    'BenefitConsumption',
-                    'receipt',
-                    PayrollConfig.receipt_length,
-                )
-                benefit.receipt = receipt
-                benefit.status = BenefitConsumptionStatus.RECONCILED
-                benefit.save(username=user.login_name)
-                bill = Bill.objects.filter(
-                    benefitattachment__benefit=benefit,
-                    is_deleted=False
-                ).first()
-                if bill:
-                    cls._create_bill_payment_for_paid_bill(benefit, bill, user)
+                with transaction.atomic():
+                    receipt = CodeGenerator.generate_unique_code(
+                        'payroll',
+                        'BenefitConsumption',
+                        'receipt',
+                        PayrollConfig.receipt_length,
+                    )
+                    benefit.receipt = receipt
+                    benefit.status = BenefitConsumptionStatus.RECONCILED
+                    benefit.save(username=user.login_name)
+                    bill = Bill.objects.filter(
+                        benefitattachment__benefit=benefit,
+                        is_deleted=False
+                    ).first()
+                    if bill:
+                        cls._create_bill_payment_for_paid_bill(benefit, bill, user)
+                reconciled.append(benefit)
             except Exception as e:
                 logger.debug(f"Failed to approve benefit consumption {benefit.code}: {str(e)}")
+        cls._send_financial_event(payment_point_reconciled, payroll, reconciled, user)
+
+    @classmethod
+    def _send_financial_event(cls, signal, payroll, benefits, user):
+        from core import datetime
+        if not benefits:
+            return
+        signal.send(
+            sender=cls,
+            payroll=payroll,
+            benefits=benefits,
+            amount=sum((Decimal(str(benefit.amount)) for benefit in benefits), Decimal("0")),
+            date=datetime.date.today(),
+            user=user,
+        )
 
     @classmethod
     def _create_bill_payment_for_paid_bill(cls, benefit, bill, user):
@@ -157,7 +183,7 @@ class StrategyOnlinePayment(StrategyOfPaymentInterface):
                 # Handle the case where a benefit payment is rejected
                 logger.info(f"Payment for benefit ({benefit.code}) was rejected.")
         if benefits_to_approve:
-            cls.approve_for_payment_benefit_consumption(benefits_to_approve, user)
+            cls.approve_for_payment_benefit_consumption(benefits_to_approve, user, payroll=payroll)
 
     @classmethod
     def _process_accepted_payroll(cls, payroll, user, **kwargs):
